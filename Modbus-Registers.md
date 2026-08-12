@@ -1,0 +1,154 @@
+# Modbus registers
+
+> **Generated** by `tools/wiki/gen-registers.mjs` from `modbus/register_map.h` and
+> `net/net_register_map.h`. Do not edit this page — edit the headers, or the descriptions in the
+> generator, and re-run it. The two are reconciled: a register declared in a header and described
+> nowhere fails the generator, and so does a description for a register that no longer exists.
+
+Every address below is a **holding register** (function codes 3 read, 6 and 16 write).
+The device answers for addresses `0` to `732`; anything beyond returns ILLEGAL_DATA_ADDRESS.
+Default slave id `1`.
+
+## How to decode a value
+
+| Encoding | Layout |
+| --- | --- |
+| `uint16` | one register |
+| `int16` | one register, two's complement |
+| `float32` | 2 registers, IEEE-754, **high word first** |
+| `float64` | 4 registers, IEEE-754, **high word first** |
+| `uint32` | 2 registers, high word first: `a.b.c.d` as `(a<<24)|(b<<16)|(c<<8)|d` |
+| `bytes[6]` | 3 registers, 2 bytes each, high byte first |
+| `text` | 2 characters per register, **high byte first**, NUL-padded |
+
+Multi-register values are **high word first**, which is the common Modbus convention but not a
+universal one — a client configured for little-endian word order reads a plausible and wrong
+number, silently. There is no scaling anywhere: a flow register holds L/min as a real number, not
+a fixed-point integer.
+
+## Global registers
+
+| Address | Name | Access | Type | Unit | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `0` | `REG_POLLING_RATE_KHZ` | R | `uint16` | kHz | Live pulse-sampling rate. Compare against the baseline in the MQTT diagnostics payload; a fall here is an under-sampling regression (§2.1.2). |
+| `10` | `REG_CONNECTED_SENSORS_BITMAP` | R | `uint16` | — | Bit *n* set = sensor *n+1* is in use. The persisted companion to each channel's own status flag. |
+| `20` | `REG_MASTER_RESET_ALL_SENSORS` | W | `uint16` | — | Write `1` to clear every channel's totals, session and peak. Any other value is ignored. |
+| `21` | `REG_MASTER_RESET_ALL_MEASURED` | W | `uint16` | — | Write `1` to clear every channel's measured values but keep its calibration. |
+| `22` | `REG_MASTER_RESET_ALL_SESSION` | W | `uint16` | — | Write `1` to clear every channel's session volume only. |
+| `30` | `REG_UNDERSAMPLING_FLAGS` | R | `uint16` | — | Bit *n* set = sensor *n+1* is pulsing faster than the sampler can count, so its readings are low. Also published on the MQTT diagnostics topic. |
+| `31` | `REG_LED_RED_VOLUME_STEP` | R/W | `uint16` | L | How many litres of cumulative volume make the red LED pulse once. |
+| `32` | `REG_LED_RED_PULSE_PERIOD` | R/W | `uint16` | ms | How long that pulse lasts. |
+| `33` | `REG_DISPLAY_FLOW_UNIT` | R/W | `uint16` | enum | What the PANEL shows flows in: `0` L/min, `1` L/s, `2` m³/h. **A display preference only.** Every wire surface — these registers, MQTT, Home Assistant — stays L/min regardless, so a master must never rescale because somebody changed the screen. |
+
+## Serial link
+
+Changing the port the master is talking over cannot take effect field by field — a slave id that
+applied before the baud rate would strand the master mid-conversation. So these four are **staged**
+and applied together.
+
+| Address | Name | Access | Type | Unit | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `40` | `REG_LINK_SLAVE_ID` | R/W | `uint16` | — | Staged. 1..247. |
+| `41` | `REG_LINK_BAUD_INDEX` | R/W | `uint16` | index | Staged. An index into the supported baud list, not the baud rate itself. |
+| `42` | `REG_LINK_PARITY` | R/W | `uint16` | enum | Staged. `0` none, `1` odd, `2` even. |
+| `43` | `REG_LINK_STOP_BITS` | R/W | `uint16` | — | Staged. 1 or 2. |
+| `44` | `REG_LINK_APPLY` | W | `uint16` | magic | Write `0x5AA5` to commit the four staged values and re-bind the port. See *The apply protocol* below. |
+| `45` | `REG_LINK_REVISION` | R | `uint16` | — | Increments on every successful apply, so a master can confirm its write took effect. |
+
+## Per-sensor blocks
+
+8 channels, 40 registers each, starting at `100`. Sensor *n* (1-based) begins at `100 + (n-1) x 40`:
+
+| S1 | S2 | S3 | S4 | S5 | S6 | S7 | S8 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `100` | `140` | `180` | `220` | `260` | `300` | `340` | `380` |
+
+Offsets within a block:
+
+| Offset | Name | Access | Type | Unit | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `+0` | `OFF_STATUS_FLAGS` | R | `uint16` | — | Bit 0 = in use, bit 1 = calibration valid. A channel that is not in use publishes zeros for every measured field rather than being absent. |
+| `+1` | `OFF_INSTANT_FLOW` | R | `float32` | L/min | Instantaneous flow. |
+| `+3` | `OFF_CUMULATIVE_LITERS` | R | `float64` | L | Lifetime volume. `float64` because litre resolution over years of accumulation exceeds `float32`. |
+| `+7` | `OFF_CUMULATIVE_M3` | R | `float64` | m³ | The same lifetime volume in cubic metres — the figure the panel shows. |
+| `+11` | `OFF_SESSION_LITERS` | R | `float32` | L | Volume since the last session reset. |
+| `+13` | `OFF_SESSION_M3` | R | `float32` | m³ | The same session volume in cubic metres. `float32`, unlike the lifetime pair: a session is short enough that it cannot outrun the precision. |
+| `+15` | `OFF_MAX_FLOW` | R | `float32` | L/min | Peak flow since the last reset. Volatile — it is not persisted across a reboot. |
+| `+17` | `OFF_CMD_RESET_SESSION` | W | `uint16` | — | Write `1` to clear this channel's session volume. |
+| `+18` | `OFF_CMD_RESET_ALL` | W | `uint16` | — | Write `1` to clear this channel's totals, session and peak. |
+| `+19` | `OFF_CMD_RESET_CONFIG` | W | `uint16` | — | Write `1` to return this channel's calibration to defaults. |
+| `+20` | `OFF_CFG_Q_MAX` | R/W | `uint16` | L/min | Rated maximum flow, from the meter's datasheet. |
+| `+21` | `OFF_CFG_F_MULT` | R/W | `int16` | — | Formula calibration: the multiplier in `F = mult*Q + adjust`. Used as a DIVISOR when converting pulses to flow, so `0` is refused and the legal range is 1..32767. |
+| `+22` | `OFF_CFG_ADJUST` | R/W | `int16` | — | Formula calibration: the additive term in `F = mult*Q + adjust`. |
+| `+23` | `OFF_CFG_CAL_TYPE` | R/W | `uint16` | enum | How this channel is calibrated: `0` formula (uses the two fields above), `1` pulses per litre (uses the field below). |
+| `+24` | `OFF_CFG_PULSES_PER_L` | R/W | `uint16` | pulses/L | Pulses-per-litre calibration, exact. The formula fields cannot express it: `f_multiplier` is an integer used as a divisor, so a 450 pulses/L meter would need 7.5 and the nearest integers carry a 6 % error on every reading. |
+
+Offsets `+25` to `+39` are unassigned and read as zero — headroom, so a new per-channel field never has to move an address an integrator has already deployed against.
+
+### Reading sensor 3's flow, as an example
+
+```
+sensor 3 base   = 100 + (3-1) x 40 = 180
+flow offset     = +1  (float32, 2 registers)
+read holding    = 181, count 2
+decode          = high word first -> IEEE-754 float32 -> L/min
+```
+
+Check bit 0 of that block's status flags first. A channel that is not in use reads zero for every
+measured field, and zero flow is also a legitimate reading from a working meter.
+
+## Network block
+
+Addresses `500` to `732`, placed above the sensor blocks so the channel count can grow into `420`..`499` without moving anything.
+
+| Address | Name | Access | Type | Regs | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `500` | `kWifiEnabled` | R/W | `uint16` | 1 | Staged. `0`/`1`. With WiFi disabled and no credentials the radio is never powered at all. |
+| `501` | `kWifiState` | R | `uint16` | 1 | `0` disabled, `1` idle, `2` connecting, `3` connected, `4` retrying, `5` AP portal, `6` failed. |
+| `502` | `kWifiRssi` | R | `int16` | 1 | dBm, negative. Only meaningful while connected. |
+| `503` | `kWifiIp` | R | `uint32` | 2 | Station address, `0` before DHCP completes. |
+| `505` | `kWifiMac` | R | `bytes[6]` | 3 | Station MAC. Its last three bytes are the `<mac-suffix>` every MQTT identity is derived from. |
+| `510` | `kWifiSsid` | R/W | `text` | 16 | Staged. 32 bytes. |
+| `526` | `kWifiPsk` | W | `text` | 32 | Staged. 64 bytes. **Reads back as zeros** — an operator secret the device never hands out. |
+| `560` | `kMqttEnabled` | R/W | `uint16` | 1 | Staged. `0`/`1`. |
+| `561` | `kMqttState` | R | `uint16` | 1 | Broker connection state. |
+| `562` | `kMqttPort` | R/W | `uint16` | 1 | Staged. Default `1883`. |
+| `563` | `kMqttPeriodS` | R/W | `uint16` | 1 | Staged. Publish period in seconds, clamped to 1..3600, default 10. Note the 60 s heartbeat below becomes the effective cadence above 60. |
+| `564` | `kMqttFlags` | R/W | `uint16` | 1 | Staged. Bit 0 Home Assistant discovery, bit 1 QoS 1 for telemetry. **Bit 2 is reserved** (it briefly carried a TLS toggle; TLS is out of scope and the bit was left unused rather than reassigned). Writing this register sets every flag, so a read-modify-write is mandatory. |
+| `565` | `kMqttLastCmdResult` | R | `uint16` | 1 | Result of the last MQTT-originated command. |
+| `570` | `kMqttHost` | R/W | `text` | 32 | Staged. 64 bytes. |
+| `602` | `kMqttUser` | R/W | `text` | 16 | Staged. 32 bytes. |
+| `618` | `kMqttPassword` | W | `text` | 16 | Staged. 32 bytes. **Reads back as zeros.** |
+| `634` | `kMqttBaseTopic` | R/W | `text` | 24 | Staged. 48 bytes. Defaults to `watermeter/<mac-suffix>`. Refused — not repaired — if it contains `+`, `#`, an interior `//`, or a leading or trailing `/`. |
+| `658` | `kMqttPrefix` | R/W | `text` | 16 | Staged. 32 bytes. The Home Assistant discovery prefix, default `homeassistant`. |
+| `675` | `kPortalRemainingS` | R | `uint16` | 1 | Seconds left before the provisioning AP shuts itself down. `0` when no portal is open. |
+| `676` | `kApSsid` | R | `text` | 16 | The SSID the device broadcasts while provisioning: `water_flow_meter_<n>`, stable for the life of the board. |
+| `692` | `kApPassword` | R | `text` | 16 | The AP passphrase, **readable in clear** — deliberately, unlike every other secret here. It describes an access point the device is broadcasting, which anyone in radio range can already see, and a remote operator needs it to direct somebody standing at the panel. |
+| `708` | `kApIp` | R | `uint32` | 2 | The device's address on its own AP. |
+| `710` | `kPortalReset` | W | `uint16` | 1 | Write `0x5AA5` to restore the portal login to `admin`/`admin`. Acts IMMEDIATELY rather than staging — a recovery action that needs a second write is one somebody gets half-way through. |
+| `712` | `kPortalUser` | R/W | `text` | 8 | Staged. 16 bytes. |
+| `720` | `kPortalPassword` | W | `text` | 16 | Staged. 32 bytes. **Reads back as zeros.** |
+| `730` | `kApply` | W | `uint16` | 1 | Write `0x5AA5` to commit every staged field in this block. |
+| `731` | `kRevision` | R | `uint16` | 1 | Increments on every successful apply. |
+| `732` | `kLastError` | R | `uint16` | 1 | Why the last apply failed: `0` none, `1` nothing staged, `2` bad magic, `3` invalid value. |
+
+Writing a read-only address in this block is **not an error** — it is ignored — so a block write
+spanning the whole region succeeds rather than excepting part-way through.
+
+## The apply protocol
+
+One mechanism, two instances: the serial link block and the network block both stage writes and
+commit on a magic value of `0x5AA5`.
+
+```
+1. write the value registers      -> STAGED, not in force, and they read back as staged
+2. write 0x5AA5 to the apply reg  -> validated, then committed together
+3. read the revision register     -> incremented, so the write is confirmed
+   (or read the error register)   -> why it was refused, if it was
+```
+
+Staging is what makes a remote reconfiguration safe over the very link being reconfigured, and the
+revision register is what makes success observable rather than assumed. Two exceptions, both
+deliberate: the sensor commands and the portal-login reset act immediately, because a reset that
+needs a second write is one an operator gets half-way through.
+
