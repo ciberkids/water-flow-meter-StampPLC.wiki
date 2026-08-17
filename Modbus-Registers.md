@@ -6,7 +6,7 @@
 > nowhere fails the generator, and so does a description for a register that no longer exists.
 
 Every address below is a **holding register** (function codes 3 read, 6 and 16 write).
-The device answers for addresses `0` to `732`; anything beyond returns ILLEGAL_DATA_ADDRESS.
+The device answers for addresses `0` to `751`; anything beyond returns ILLEGAL_DATA_ADDRESS.
 Default slave id `1`.
 
 ## How to decode a value
@@ -79,8 +79,8 @@ Offsets within a block:
 | `+18` | `OFF_CMD_RESET_ALL` | W | `uint16` | — | Write `1` to clear this channel's totals, session and peak. |
 | `+19` | `OFF_CMD_RESET_CONFIG` | W | `uint16` | — | Write `1` to decommission this channel: the calibration returns to defaults **and every measurement is destroyed** — cumulative volume, session volume, peak and pulse count — with the zeroed lifetime total persisted to NVS. The name undersells it; use `OFF_CMD_RESET_CALIBRATION` if the totals must survive. |
 | `+20` | `OFF_CFG_Q_MAX` | R/W | `uint16` | L/min | Rated maximum flow, from the meter's datasheet. |
-| `+21` | `OFF_CFG_F_MULT` | R/W | `int16` | — | Formula calibration: the multiplier in `F = mult*Q + adjust`. Used as a DIVISOR when converting pulses to flow, so `0` is refused and the legal range is 1..32767. |
-| `+22` | `OFF_CFG_ADJUST` | R/W | `int16` | — | Formula calibration: the additive term in `F = mult*Q + adjust`. |
+| `+21` | `OFF_CFG_F_MULT` | R/W | `int16` | — | Formula calibration: the multiplier in `F = mult*Q + adjust`. Used as a DIVISOR when converting pulses to flow, so the legal range is 1..32767 and `configIsValid` now ENFORCES it: `0` and every negative value are refused on this register. A negative multiplier used to be accepted and made the channel read `0.00` at every frequency while reporting itself ready. |
+| `+22` | `OFF_CFG_ADJUST` | R/W | `int16` | — | Formula calibration: the additive term in `F = mult*Q + adjust`. A negative offset lowers the ceiling frequency `mult*Q + adjust`; if that reaches zero or below there is nothing to sample and the write is refused and flagged in register 30 rather than installed. Note a negative offset within the accepted bound still makes zero pulses read as positive flow — see the offset-bound entry in `docs/active_work/open_decisions.md`. |
 | `+23` | `OFF_CFG_CAL_TYPE` | R/W | `uint16` | enum | How this channel is calibrated: `0` formula (uses the two fields above), `1` pulses per litre (uses the field below). |
 | `+24` | `OFF_CFG_PULSES_PER_L` | R/W | `uint16` | pulses/L | Pulses-per-litre calibration, exact. The formula fields cannot express it: `f_multiplier` is an integer used as a divisor, so a 450 pulses/L meter would need 7.5 and the nearest integers carry a 6 % error on every reading. |
 | `+25` | `OFF_CMD_RESET_CALIBRATION` | W | `uint16` | — | Write `1` to return this channel's calibration to defaults and **nothing else** — cumulative volume, session volume and peak are all kept and keep accumulating. For the meter swap: a broken sensor replaced by one with different characteristics, where the volume already measured is real. Clears the channel's Nyquist override with it, so the replacement's first figures are sampling-checked rather than inheriting the old meter's exemption. The channel reads `SET?` until new figures are entered, because a defaulted config has `q_max = 0` and so fails `configIsValid`. |
@@ -101,7 +101,7 @@ measured field, and zero flow is also a legitimate reading from a working meter.
 
 ## Network block
 
-Addresses `500` to `732`, placed above the sensor blocks so the channel count can grow into `420`..`499` without moving anything.
+Addresses `500` to `751`, placed above the sensor blocks so the channel count can grow into `420`..`499` without moving anything.
 
 | Address | Name | Access | Type | Regs | Meaning |
 | --- | --- | --- | --- | --- | --- |
@@ -129,10 +129,11 @@ Addresses `500` to `732`, placed above the sensor blocks so the channel count ca
 | `708` | `kApIp` | R | `uint32` | 2 | The device's address on its own AP. |
 | `710` | `kPortalReset` | W | `uint16` | 1 | Write `0x5AA5` to restore the portal login to `admin`/`admin`. Acts IMMEDIATELY rather than staging — a recovery action that needs a second write is one somebody gets half-way through. |
 | `712` | `kPortalUser` | R/W | `text` | 8 | Staged. 16 bytes. |
-| `720` | `kPortalPassword` | W | `text` | 16 | Staged. 32 bytes. **Reads back as zeros.** |
-| `730` | `kApply` | W | `uint16` | 1 | Write `0x5AA5` to commit every staged field in this block. |
+| `720` | `kPortalPasswordReserved` | R | `uint16` | 10 | **Reserved, 720-729.** `kPortalPassword` used to start here and claim 16 registers for its 32 bytes, which it did not have: `kApply` sits at 730, so only bytes 0..19 were writable and a master aiming at byte 20 committed the block instead. The field moved to 736 rather than the apply protocol moving, because 730-732 are the addresses §5 tabulates. Writes here are ignored, as §5.1 says a non-writable address in the block is. |
+| `730` | `kApply` | W | `uint16` | 1 | Write `0x5AA5` to commit every staged field in this block. A block write spanning this register commits LAST, after the rest of the frame has staged, and a non-magic value passed over by such a write is ignored rather than excepting (§5.1) — unlike a single-register write here, which reports the refusal. |
 | `731` | `kRevision` | R | `uint16` | 1 | Increments on every successful apply. |
 | `732` | `kLastError` | R | `uint16` | 1 | Why the last apply failed: `0` none, `1` nothing staged, `2` bad magic, `3` invalid value. |
+| `736` | `kPortalPassword` | W | `text` | 16 | Staged. 32 bytes, all of them writable — see `kPortalPasswordReserved` for why this is not at 720. **Reads back as zeros.** |
 
 Writing a read-only address in this block is **not an error** — it is ignored — so a block write
 spanning the whole region succeeds rather than excepting part-way through.
