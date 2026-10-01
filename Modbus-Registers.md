@@ -30,7 +30,7 @@ a fixed-point integer.
 
 | Address | Name | Access | Type | Unit | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `0` | `REG_POLLING_RATE_KHZ` | R | `uint16` | kHz | Live pulse-sampling rate. Compare against the baseline in the MQTT diagnostics payload; a fall here is an under-sampling regression (§2.1.2). |
+| `0` | `REG_POLLING_RATE_KHZ` | R | `float32` | kHz | Live pulse-sampling rate. Compare against the baseline in the MQTT diagnostics payload; a fall here is an under-sampling regression (§2.1.2). |
 | `10` | `REG_CONNECTED_SENSORS_BITMAP` | R | `uint16` | — | Bit *n* set = sensor *n+1* is in use. The persisted companion to each channel's own status flag. |
 | `20` | `REG_MASTER_RESET_ALL_SENSORS` | W | `uint16` | — | Write `1` to clear every channel's totals, session and peak. Any other value is ignored. |
 | `21` | `REG_MASTER_RESET_ALL_MEASURED` | W | `uint16` | — | Write `1` to clear every channel's measured values but keep its calibration. |
@@ -39,6 +39,7 @@ a fixed-point integer.
 | `30` | `REG_UNDERSAMPLING_FLAGS` | R | `uint16` | — | Bit *n* set = sensor *n+1* is pulsing faster than the sampler can count, so its readings are low. Also published on the MQTT diagnostics topic. |
 | `31` | `REG_LED_RED_VOLUME_STEP` | R/W | `uint16` | L | How many litres of cumulative volume make the red LED pulse once. |
 | `32` | `REG_LED_RED_PULSE_PERIOD` | R/W | `uint16` | ms | How long that pulse lasts. |
+| `34` | `REG_STORAGE_FAULT_CODE` | R | `uint16` | enum | **0 while the device is keeping what it was told to keep.** Any other value means a group of settings or readings has failed to reach flash three consecutive times, and the number says which group — see the storage fault codes table below. Read-only, device-wide, and also published as `storageFault` on the MQTT diagnostics topic. This register exists because every write to non-volatile storage used to discard its result (`DF25`): a device whose store had failed kept publishing correct live flow, session volume and lifetime totals from RAM, and only lost the lifetime totals at the next power cycle, with nothing anywhere reporting it. A master archiving the lifetime figures should alarm on this register — it is the only warning that the device has stopped keeping its own copy. |
 | `33` | `REG_DISPLAY_FLOW_UNIT` | R/W | `uint16` | enum | What the PANEL shows flows in: `0` L/min, `1` L/s, `2` m³/h. **A display preference only.** Every wire surface — these registers, MQTT, Home Assistant — stays L/min regardless, so a master must never rescale because somebody changed the screen. |
 | `50` | `REG_CLOCK_SET_EPOCH_HI` | R/W | `uint16` | — | Clock: the HIGH word of a Unix epoch to set, staged. Write this and 51, then the magic to 52; nothing happens until then, because two registers are not atomic under FC6 and an epoch composed from one new half and one old one is a timestamp nobody chose. |
 | `51` | `REG_CLOCK_SET_EPOCH_LO` | R/W | `uint16` | — | Clock: the LOW word of the staged epoch. See 50. |
@@ -46,6 +47,53 @@ a fixed-point integer.
 | `53` | `REG_CLOCK_NOW_HI` | R | `uint16` | s | Clock: HIGH word of the current time, Unix epoch seconds, or 0 when the clock has never been set. Advanced from the MCU between syncs rather than re-read from the RTC, because the RTC shares the I2C bus with the pulse inputs. |
 | `54` | `REG_CLOCK_NOW_LO` | R | `uint16` | s | Clock: LOW word of the current time. See 53. |
 | `55` | `REG_CLOCK_SOURCE` | R | `uint16` | — | Clock: who says so — 0 none, 1 RTC (it ran across the power cut with VLF clear), 2 operator, 3 NTP. Published beside the time because a master deciding whether to trust a timestamp needs the second question answered too. A 0 here means 53-54 are meaningless rather than 1970. |
+
+## Storage fault codes
+
+`REG_STORAGE_FAULT_CODE` reads `0` on a healthy device. Any other value means one group of settings
+or readings has stopped reaching flash. The same number is published as `storageFault` on the MQTT
+diagnostics topic. **The panel does not show it yet** — the on-device warning triangle is the second
+half of this work and is not built.
+
+How many failures it takes depends on whether anything retries the write, which is a property of the
+group and not a global rule:
+
+- the groups written by the once-a-minute pass — the lifetime litres, the calibration, the in-service
+  bitmap and the network settings — are re-attempted every minute, and the code appears after **three
+  consecutive failures**, so roughly three minutes. One refused write is not reported, because a
+  single failure often succeeds on the next attempt once the store compacts.
+- everything else is written once, when an operator or a master does something. Nothing comes back to
+  retry it, so those codes appear on the **first** failure — waiting for three would mean waiting for
+  events that cannot happen. A later successful write of the same group clears the code.
+
+Two things this code cannot tell you, stated so nobody plans around them. It says WHICH GROUP of
+keys stopped persisting, never WHY: the underlying error is logged and dropped inside the Arduino
+framework, so a full partition and a corrupt page look identical from here. And when more than one
+group is failing, the LOWEST code is published — so that a code an operator wrote down still means
+the same thing an hour later.
+
+The numbers are append-only. A code is never renumbered or reused, because an integrator's alarm
+rule and an operator's note both outlive the firmware that produced them.
+
+| Code | Name | What it means, and what to do |
+| --- | --- | --- |
+| `0` | `None` | Everything the device was told to keep is reaching flash. This is the value you should see. |
+| `1` | `StoreDidNotOpen` | The non-volatile store did not open at boot. Nothing is being saved and nothing was loaded — every setting on the device is at its default, and re-entering them will not make them stick. Power-cycle once; if the code persists the flash partition needs re-initialising, which means a reflash. |
+| `2` | `CumulativeLitres` | The **lifetime volumes** have failed to reach flash three passes in a row (the pass runs once a minute). The figures on the panel and the bus are correct and live, but they are held in RAM only: a power cut loses everything accumulated since the last successful save. This is the code to alarm on if anything downstream bills from the totals. |
+| `3` | `SensorCalibration` | A channel's calibration is not reaching flash. The channel measures correctly now and will come back as `SET?` after a power cycle, having lost its q_max, multiplier, offset and pulses-per-litre. |
+| `4` | `Topology` | The sensor cascade topology (which channel feeds which) is not reaching flash. A change just made to it will not survive a power cycle: the device will come back on the previous topology, and a cascade's delivered total will be wrong until it is re-entered. |
+| `5` | `ConnectedBitmap` | Which channels are in service is not reaching flash. After a power cycle the device may come back with the wrong set of channels enabled — a channel that reads `--` rather than a figure. |
+| `6` | `LinkSettings` | The RS485 slave id, baud rate, parity or stop bits are not reaching flash. **Read this one carefully:** if a link change was applied and then rolled back, the rollback also failed to persist, so the device will come back at the next boot on the settings that broke the link. |
+| `7` | `FlowUnit` | The panel's flow unit is not reaching flash. A display preference only — no wire surface changes. |
+| `8` | `LedSettings` | The red LED's volume step or pulse period is not reaching flash. Cosmetic; the LED works, it will return to defaults after a power cycle. |
+| `9` | `NetworkSettings` | The WiFi and MQTT settings are not reaching flash. A partial failure here is the awkward one: absent keys keep their old values on load, so the device can come back with a MIXTURE of old and new credentials. Re-apply and watch for this code clearing before trusting what is stored. |
+| `10` | `CommandEpoch` | The MQTT reset-command rate limit is not reaching flash. The guard still works while the device is up; a reboot re-arms it, so a repeated remote reset command could be accepted sooner than the limit intends. |
+| `11` | `PackAttemptCounter` | The menu-pack load-attempt counter is not reaching flash. A pack that crashes the display could be retried indefinitely instead of being given up on. |
+| `12` | `FactoryResetErase` | A factory reset could not erase the store. **The reset did not happen** — the device rebooted looking reset while the old settings are still in flash. Do not assume the device is clean. |
+| `13` | `TopologyNotAForest` | **The stored topology read back intact and does not make sense** — it contains a loop, a channel naming itself, or a parent this device does not have. Nothing is wrong with the flash, so this is not a reason to suspect the hardware. Every channel has reverted to being its own root, which is the parallel installation and the one arrangement that cannot over-count water; a cascade's delivered total will be wrong until the topology is re-entered. The serial console names the offending channel at boot. |
+
+Codes `1`-`31` belong to storage; `32` upward is reserved, so the next subsystem to earn a place
+beside the warning triangle cannot renumber these.
 
 ## Serial link
 
