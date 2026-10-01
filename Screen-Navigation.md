@@ -28,7 +28,8 @@ displays and the value editors behind setting pages are left out, so the shape o
 - **The Select Menu** is drawn by the firmware and is in no screen table. It opens from the `SELECT MENU`
   page at the end of the root ring, or by holding **UP + DOWN + ENTER for 3 s** from any screen.
 
-The full gesture rules are in `docs/Requirements/Gesture_Reference.md`.
+The full gesture rules are in `docs/Requirements/Gesture_Reference.md`. To see what each screen looks
+like, open the [[Screen Gallery]].
 
 ## The tree
 
