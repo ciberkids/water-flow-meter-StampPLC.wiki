@@ -24,7 +24,7 @@ two to disagree about.
 | Understand the interaction model | `docs/Requirements/feature addition/Display_UI_Requirements.md` |
 | See a specific screen's agreed layout | `docs/Requirements/feature addition/Display_Per_Screen_Spec.md` |
 | Wire something new into the firmware | `docs/Requirements/feature addition/UI_Firmware_Interface.md` |
-| Work on SD-card menu packs | `docs/Requirements/feature addition/Loadable_UI_Menu_Packs.md` |
+| Put a menu pack on the SD card | [[SD Card]] — the card's file layout, and what is not built yet |
 | Switch the device to a different UI | Hold **UP + DOWN + ENTER for 3 s** — the Select Menu. It is firmware-drawn and in no screen table, so nothing on the panel advertises it; `docs/Requirements/Gesture_Reference.md` §3.6 |
 | Integrate over Modbus | [[Modbus Registers]] — the whole map, generated from the firmware headers |
 | Read telemetry into Home Assistant | [[MQTT]] |
