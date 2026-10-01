@@ -19,6 +19,7 @@ two to disagree about.
 | If you want to | Read |
 | --- | --- |
 | Edit anything about the panel's screens | [[UI Dataset Contract]] — **read this first**, two of the four JSON files are generated |
+| See every screen and how to move between them | [[Screen Navigation]] — the menu tree, generated from the dataset |
 | Understand the interaction model | `docs/Requirements/feature addition/Display_UI_Requirements.md` |
 | See a specific screen's agreed layout | `docs/Requirements/feature addition/Display_Per_Screen_Spec.md` |
 | Wire something new into the firmware | `docs/Requirements/feature addition/UI_Firmware_Interface.md` |
