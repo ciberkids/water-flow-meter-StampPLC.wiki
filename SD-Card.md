@@ -4,10 +4,44 @@ The StampPLC has a microSD slot. Today the firmware uses the card for **one thin
 swap the panel's whole menu without reflashing. With no card, or nothing usable on it, the device runs
 the menu built into the firmware, so a card is never required.
 
-> ⚠️ **Not finished yet — tracked as `N-g` in `docs/active_work/open_decisions.md`.** The device can
-> read and select packs, but there is **no command yet that builds a `.uipack` from the designer**: the
-> pack writer (`web/mockup/tools/exporter/packEmitter.ts`) is only called by a test. Until that lands,
-> this page describes the format the firmware reads, not something you can produce.
+## Building a pack
+
+A pack is built from a menu design by the exporter in `web/mockup`, the same one that builds the menu
+compiled into the firmware:
+
+```
+cd web/mockup
+npm ci
+npm run export:pack
+```
+
+That builds the default menu, from `web/mockup/src/data/screens.json`, into
+`web/mockup/dist-pack/default.uipack`. Copy the file into `/ui/` on the card. To build another
+design, or to give the pack another name, add options after `--`:
+
+```
+npm run export:pack -- --screens path/to/screens.json --emit-pack web/mockup/dist-pack/service.uipack
+```
+
+Paths are taken from the repository root, as for every exporter option. `--pack-label` sets the label
+stored inside the pack, at most 20 characters, and a longer one is refused. Without it the label
+is the file name without `.uipack`, cut to 20 characters, so a file name within the limit
+below is never refused because of its label. The Select Menu shows the file name, not the label.
+
+**The command refuses to write a pack the device would not load**, and says why. It runs every check
+`npm run export:firmware` runs on the design (a screen, action or value the firmware does not have, an
+element it cannot draw, a paging ring that does not close), then the device's own limits, which it reads
+from the firmware headers each time it runs:
+
+- at most **64 KB**;
+- a file name of at most **63 characters**, ending in `.uipack` in lower case and
+  using only letters, digits, `.`, `-` and `_`. The device itself refuses a space at boot;
+- every button that leads to a screen leads to one that is in the pack.
+
+The firmware compile check does not apply: a pack holds no code, and the device checks the file itself
+when it loads it. **One check is not made yet:** that the pack has an editor for every setting
+(`Loadable_UI_Menu_Packs.md` §5.8). The default menu is generated with one for each, but a design of your
+own is not checked for it, so test a custom pack's settings pages before relying on it.
 
 ## File layout
 
@@ -17,12 +51,12 @@ Format the card as **FAT32** and put everything in one folder:
 /ui/
 ├── active            which pack to load: a text file holding one file name
 ├── default.uipack    a menu pack
-└── other.uipack      as many packs as you like
+└── other.uipack      more packs; the Select Menu lists up to 7
 ```
 
 | File | What it is |
 | --- | --- |
-| `/ui/<name>.uipack` | One complete menu in a single binary file. At most **64 KB**, and the file name must be under **64 characters**. Only files ending in `.uipack` are listed |
+| `/ui/<name>.uipack` | One complete menu in a single binary file, built by `npm run export:pack`. At most **64 KB**, and a file name of at most **63 characters**. Only files ending in `.uipack` are listed, and the Select Menu shows up to 7 of them, in the order the card stores them; it says so when there are more |
 | `/ui/active` | Plain text: the file name of the pack to load, e.g. `default.uipack`. A trailing newline from a text editor is fine. The Select Menu writes this file for you |
 
 ## Choosing a pack
